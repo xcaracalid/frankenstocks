@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FRANKENSTOCKS — Teletext Market Service P100</title>
+<style>
+  :root{
+    --w:#ffffff; --y:#ffff00; --c:#00ffff; --g:#00ff00;
+    --r:#ff0000; --m:#ff00ff; --b:#0000ff; --k:#000000;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{
+    background:#111; min-height:100vh; display:flex; flex-direction:column;
+    align-items:center; justify-content:flex-start; padding:18px 10px 30px;
+    font-family:"Courier New", Courier, monospace;
+  }
+  .tv{
+    background:#000; border:6px solid #2a2a2a; border-radius:14px;
+    box-shadow:0 0 0 4px #000, 0 18px 50px rgba(0,0,0,.8), inset 0 0 60px rgba(0,0,80,.35);
+    padding:18px 20px 14px; width:100%; max-width:780px; position:relative; overflow:hidden;
+  }
+  .tv::after{ /* scanlines */
+    content:""; position:absolute; inset:0; pointer-events:none;
+    background:repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 1px, transparent 1px 3px);
+  }
+  pre.screen{
+    color:var(--w); font-size:19px; line-height:1.32; letter-spacing:.5px;
+    white-space:pre; overflow-x:auto; min-height:560px;
+  }
+  .w{color:var(--w)} .y{color:var(--y)} .c{color:var(--c)} .g{color:var(--g)}
+  .r{color:var(--r)} .m{color:var(--m)} .b{color:var(--b)} .k{color:var(--k)}
+  .bgy{background:var(--y)} .bgc{background:var(--c)} .bgg{background:var(--g)}
+  .bgr{background:var(--r)} .bgm{background:var(--m)} .bgb{background:var(--b)} .bgw{background:var(--w)}
+  form.cmdline{
+    display:flex; gap:8px; align-items:center; margin-top:10px;
+    border-top:2px solid #333; padding-top:12px; position:relative; z-index:2;
+  }
+  form.cmdline label{color:var(--g); font-size:19px; font-weight:bold;}
+  form.cmdline input{
+    flex:1; background:#000; border:none; outline:none; color:var(--y);
+    font-family:inherit; font-size:19px; letter-spacing:1px; text-transform:uppercase;
+    caret-color:var(--g);
+  }
+  form.cmdline button{
+    background:var(--y); color:#000; border:none; font-family:inherit; font-weight:bold;
+    font-size:16px; padding:4px 14px; cursor:pointer; letter-spacing:1px;
+  }
+  .hint{color:#666; font-size:13px; margin-top:10px; text-align:center; letter-spacing:1px;}
+  @media (max-width:640px){ pre.screen{font-size:12.5px; min-height:420px;} }
+</style>
+</head>
+<body>
+  <div class="tv">
+    <pre class="screen" id="screen">TUNING THE AERIAL...</pre>
+    <form class="cmdline" id="cmdform">
+      <label for="cmd">&gt;</label>
+      <input id="cmd" autocomplete="off" spellcheck="false" placeholder="TYPE HELP AND PRESS ENTER">
+      <button type="submit">GO</button>
+    </form>
+  </div>
+  <div class="hint">FRANKENSTOCKS · A KIROWEEN 2026 FRANKENSTEIN · STITCHED FROM 1994 PARTS</div>
+
+<script>
+"use strict";
+/* ================= FrankenStocks Terminal =================
+   Presentation (1994) / Agent (2026) / Feeds (live + chain)
+   Spec: .kiro/specs/frankenstocks/                        */
+
+const COLS = 40;
+const $screen = document.getElementById('screen');
+const $cmd = document.getElementById('cmd');
+
+/* ---------- text-grid helpers ---------- */
+function seg(text, cls){ return {t:String(text), c:cls||'w'}; }
+function line(){ return Array.from(arguments); }
+function plain(segs){ return segs.map(s=>s.t).join(''); }
+function padTo(segs, n){
+  const out = segs.slice(); let len = plain(out).length;
+  while(len < n){ out.push(seg(' ')); len++; }
+  return out;
+}
+function rule(ch, cls){ return line(seg(ch.repeat(COLS), cls||'c')); }
+function render(lines){
+  $screen.innerHTML = lines.map(segs =>
+    segs.map(s => '<span class="' + s.c + '">' +
+      s.t.replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</span>').join('')
+  ).join('\n');
+}
+function header(page, title){
+  const now = new Date();
+  const days = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+  const mons = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  const date = days[now.getDay()] + ' ' + String(now.getDate()).padStart(2,'0') + ' ' + mons[now.getMonth()];
+  const time = now.toTimeString().slice(0,8);
+  return [
+    line(seg('P' + page + ' ', 'y'), seg('FRANKENSTOCKS', 'w bgy k'), seg(' '), seg(date + ' ', 'c'), seg(time, 'y')),
+    line(seg(title, 'c')),
+    rule('=', 'b')
+  ];
+}
+function staleTag(stale){
+  return stale ? line(seg(' ** LAST EDITION — FEED UNREACHABLE ** ', 'k bgy')) : null;
+}
+
+/* ---------- feeds with cache (Req 6: no dead screens) ---------- */
+const PAIRS = { BTC:'BTC-USD', ETH:'ETH-USD', SOL:'SOL-USD' };
+const PAGES = { BTC:201, ETH:202, SOL:203 };
+/* LAST EDITION snapshot — newsroom hard copy 29 NOV 2026.
+   Live fetches overwrite these for the session; on any failure
+   the original constants are still in place as the ultimate fallback. */
+const LAST_EDITION_STATS = {
+  BTC:{open:90240, high:91880, low:89410, last:91230, volume:18234},
+  ETH:{open:3020,  high:3112,  low:2975,  last:3078,  volume:142510},
+  SOL:{open:138.2, high:143.9, low:135.6, last:141.7, volume:1923840}
+};
+const LAST_EDITION_ATTESTATIONS = { count: 4 }; /* verified on-chain 2026-11-29 */
+/* session caches — updated on every successful fetch */
+const cache = {
+  BTC: Object.assign({}, LAST_EDITION_STATS.BTC),
+  ETH: Object.assign({}, LAST_EDITION_STATS.ETH),
+  SOL: Object.assign({}, LAST_EDITION_STATS.SOL)
+};
+let attestCache = { count: LAST_EDITION_ATTESTATIONS.count };
+
+const FETCH_TIMEOUT_MS = 7000;
+function fetchWithTimeout(url, opts){
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  return fetch(url, Object.assign({}, opts, { signal: ctrl.signal }))
+    .finally(() => clearTimeout(tid));
+}
+
+async function fetchStats(sym){
+  try{
+    const r = await fetchWithTimeout(
+      'https://api.exchange.coinbase.com/products/' + PAIRS[sym] + '/stats');
+    if(!r.ok) throw new Error('feed ' + r.status);
+    const j = await r.json();
+    const d = {
+      open:   +j.open,
+      high:   +j.high,
+      low:    +j.low,
+      last:   +j.last,
+      volume: +j.volume
+    };
+    /* validate all numeric fields — reject partial / malformed payloads */
+    if(!isFinite(d.open) || !isFinite(d.high) || !isFinite(d.low) ||
+       !isFinite(d.last) || !isFinite(d.volume) || d.last <= 0)
+      throw new Error('feed invalid payload');
+    cache[sym] = d;
+    return { data:d, stale:false };
+  }catch(e){ return { data:cache[sym], stale:true }; }
+}
+async function fetchAttestations(){
+  try{
+    const r = await fetchWithTimeout('https://sepolia.base.org', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ jsonrpc:'2.0', id:1, method:'eth_call',
+        params:[{ to:'0x7ec77baa144eb36554d50d425a57330cbf38b687', data:'0xa15b9321' }, 'latest'] })
+    });
+    if(!r.ok) throw new Error('rpc ' + r.status);
+    const j = await r.json();
+    if(j.error) throw new Error('rpc error: ' + j.error.message);
+    const n = parseInt(j.result, 16);
+    if(!Number.isInteger(n) || n < 0) throw new Error('rpc invalid result');
+    attestCache = { count:n };
+    return { count:n, stale:false };
+  }catch(e){ return { count:attestCache.count, stale:true }; }
+}
+
+/* ---------- formatting ---------- */
+function money(v, sym){
+  const dec = sym === 'BTC' ? 0 : 2;
+  return '$' + v.toLocaleString('en-US', {minimumFractionDigits:dec, maximumFractionDigits:dec});
+}
+function pct(d){
+  const p = (d.last - d.open) / d.open * 100;
+  return { v:p, txt:(p >= 0 ? '+' : '') + p.toFixed(2) + '%' };
+}
+function wrap(text, n){
+  const words = text.split(' '); const out = []; let cur = '';
+  for(const w of words){
+    if((cur + ' ' + w).trim().length > n){ out.push(cur.trim()); cur = w; }
+    else cur += ' ' + w;
+  }
+  if(cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/* ---------- the agent (Req 4 — replaceable interface) ---------- */
+function composeAnswer(sym, d){
+  const p = pct(d);
+  const range = d.high > d.low ? Math.round((d.last - d.low) / (d.high - d.low) * 100) : 50;
+  const dir = p.v >= 0 ? 'ADVANCES' : 'SLIPS';
+  const mood = range >= 66 ? 'NEAR THE TOP OF ITS 24H RANGE'
+             : range <= 33 ? 'NEAR THE BOTTOM OF ITS 24H RANGE'
+             : 'MID-RANGE, NO EXTREME';
+  return wrap('THE DESK ON ' + sym + ': THE COIN ' + dir + ' ' + p.txt +
+    ' IN 24H AND SITS ' + mood + ' (' + range + '%). RANGE ' +
+    money(d.low, sym) + ' TO ' + money(d.high, sym) + '. VOLUME ' +
+    Math.round(d.volume).toLocaleString('en-US') + ' UNITS. STITCHED FROM LIVE ' +
+    'FEEDS; NOT FINANCIAL ADVICE.', COLS - 2);
+}
+
+/* ---------- pages ---------- */
+async function pageIndex(){
+  const rows = [];
+  let anyStale = false;
+  for(const sym of ['BTC','ETH','SOL']){
+    const { data, stale } = await fetchStats(sym);
+    if(stale) anyStale = true;
+    const p = pct(data);
+    rows.push({ sym, data, p });
+  }
+  const L = header(100, 'MARKET INDEX — THE WIRES AT A GLANCE');
+  const st = staleTag(anyStale); if(st) L.push(st);
+  L.push(line(seg(' WELCOME TO FRANKENSTOCKS, THE MARKET', 'w')));
+  L.push(line(seg(' SERVICE STITCHED FROM A 1994 TELETEXT', 'w')));
+  L.push(line(seg(' TERMINAL AND A 2026 AI RESEARCH DESK.', 'w')));
+  L.push(line());
+  L.push(line(seg(' SYM     LAST        24H    PAGE', 'k bgc')));
+  for(const r of rows){
+    L.push(line(
+      seg(' ' + r.sym.padEnd(6), 'y'),
+      seg(money(r.data.last, r.sym).padEnd(12), 'w'),
+      seg(r.p.txt.padStart(7), r.p.v >= 0 ? 'g' : 'r'),
+      seg('   P' + PAGES[r.sym], 'c')
+    ));
+  }
+  L.push(line());
+  L.push(rule('-', 'b'));
+  L.push(line(seg(' COMMANDS', 'y')));
+  L.push(line(seg('  QUOTE BTC   LIVE QUOTE PAGE', 'w')));
+  L.push(line(seg('  ASK BTC     ASK THE RESIDENT AGENT', 'w')));
+  L.push(line(seg('  ATTEST      ON-CHAIN RECEIPTS  P300', 'w')));
+  L.push(line(seg('  HELP        FULL COMMAND LIST', 'w')));
+  L.push(line());
+  L.push(line(seg(' ▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄', 'm')));
+  L.push(line(seg('  THE AGENT IS AWAKE BEHIND THE GLASS', 'g')));
+  render(L);
+}
+async function pageQuote(sym){
+  const { data, stale } = await fetchStats(sym);
+  const p = pct(data);
+  const L = header(PAGES[sym], 'QUOTE — ' + sym + '/USD');
+  const st = staleTag(stale); if(st) L.push(st);
+  L.push(line());
+  L.push(line(seg('  ' + sym + ' / USD', 'y'), seg('        ' + money(data.last, sym), p.v >= 0 ? 'g' : 'r')));
+  L.push(line());
+  L.push(line(seg('  24H OPEN   ', 'c'), seg(money(data.open, sym), 'w')));
+  L.push(line(seg('  24H HIGH   ', 'c'), seg(money(data.high, sym), 'g')));
+  L.push(line(seg('  24H LOW    ', 'c'), seg(money(data.low, sym), 'r')));
+  L.push(line(seg('  CHANGE     ', 'c'), seg(p.txt, p.v >= 0 ? 'g' : 'r')));
+  L.push(line(seg('  VOLUME     ', 'c'), seg(Math.round(data.volume).toLocaleString('en-US'), 'w')));
+  L.push(line());
+  L.push(line(seg('  SOURCE: COINBASE EXCHANGE WIRE', 'm')));
+  L.push(line(seg('  TYPE ASK ' + sym + ' FOR THE DESK NOTE', 'w')));
+  render(L);
+}
+async function pageAttest(){
+  const { count, stale } = await fetchAttestations();
+  const L = header(300, 'ATTESTATIONS — RECEIPTS ON THE CHAIN');
+  const st = staleTag(stale); if(st) L.push(st);
+  L.push(line());
+  L.push(line(seg('  EVERY DECISION THE AGENT MAKES IS', 'w')));
+  L.push(line(seg('  NAILED TO A PUBLIC LEDGER. COUNT', 'w')));
+  L.push(line(seg('  READ LIVE FROM BASE SEPOLIA:', 'w')));
+  L.push(line());
+  L.push(line(seg('      ATTESTATIONS ON RECORD', 'y')));
+  L.push(line(seg('               ' + count, 'g')));
+  L.push(line());
+  L.push(line(seg('  CONTRACT (DECISIONATTESTOR)', 'c')));
+  for(const chunk of wrap('0x7ec77baa144eb36554d50d425a57330cbf38b687', COLS - 2))
+    L.push(line(seg('  ' + chunk, 'w')));
+  L.push(line(seg('  NETWORK: BASE SEPOLIA (84532)', 'c')));
+  L.push(line(seg('  VERIFY ON BASESCAN — IT IS PUBLIC.', 'm')));
+  render(L);
+}
+function pageHelp(){
+  const L = header(199, 'HELP — DECODER INSTRUCTIONS');
+  L.push(line());
+  L.push(line(seg('  HELP ........ THIS PAGE', 'w')));
+  L.push(line(seg('  INDEX ....... MARKET INDEX  P100', 'w')));
+  L.push(line(seg('  QUOTE BTC ... QUOTE PAGE    P201', 'w')));
+  L.push(line(seg('  QUOTE ETH ... QUOTE PAGE    P202', 'w')));
+  L.push(line(seg('  QUOTE SOL ... QUOTE PAGE    P203', 'w')));
+  L.push(line(seg('  ASK BTC ..... AGENT DESK NOTE', 'w')));
+  L.push(line(seg('  ATTEST ...... RECEIPTS      P300', 'w')));
+  L.push(line());
+  L.push(line(seg('  PAGE NUMBERS WORK TOO: 100, 201,', 'c')));
+  L.push(line(seg('  202, 203, 300. JUST TYPE THE NUMBER.', 'c')));
+  render(L);
+}
+function pageNotFound(raw){
+  const display = (raw == null ? '' : String(raw)).trim() || '(empty input)';
+  const L = header(404, 'PAGE NOT FOUND');
+  L.push(line());
+  L.push(line(seg('  THE DECODER CANNOT FIND:', 'r')));
+  for(const chunk of wrap(display.toUpperCase(), COLS - 4))
+    L.push(line(seg('    ' + chunk, 'y')));
+  L.push(line());
+  L.push(line(seg('  TYPE HELP FOR THE LISTINGS.', 'w')));
+  render(L);
+}
+async function pageAsk(text){
+  /* text arrives as the full uppercased command string; extract symbol from it.
+     Accepts ticker (BTC/ETH/SOL) or common name (BITCOIN/ETHEREUM/SOLANA). */
+  const upper = (text || '').toUpperCase().trim();
+  const ALIASES = { BTC:/\bBITCOIN\b/, ETH:/\bETHEREUM\b/, SOL:/\bSOLANA\b/ };
+  const sym = ['BTC','ETH','SOL'].find(s =>
+    new RegExp('\\b' + s + '\\b').test(upper) || ALIASES[s].test(upper));
+  const L = header(150, 'ASK THE AGENT — THE DESK REPLIES');
+  L.push(line());
+  if(!sym){
+    L.push(line(seg('  THE AGENT BLINKS. NAME A COIN:', 'y')));
+    L.push(line(seg('  TRY ASK BTC, ASK ETH OR ASK SOL.', 'w')));
+    render(L); return;
+  }
+  const { data, stale } = await fetchStats(sym);
+  const st = staleTag(stale); if(st) L.push(st);
+  for(const ln of composeAnswer(sym, data))
+    L.push(line(seg(' ' + ln, 'w')));
+  L.push(line());
+  L.push(line(seg(' — THE RESIDENT AGENT, P150', 'm')));
+  render(L);
+}
+
+/* ---------- command parser (Req 6.2: never throws) ---------- */
+async function runCommand(raw){
+  /* Normalise: collapse internal whitespace, uppercase. */
+  const cmd = (raw == null ? '' : String(raw)).trim().replace(/\s+/g, ' ').toUpperCase();
+  try{
+    /* blank input → index (soft navigation) */
+    if(cmd === '' || cmd === 'INDEX' || cmd === '100' || cmd === 'P100') return pageIndex();
+    if(cmd === 'HELP' || cmd === '199' || cmd === 'P199') return pageHelp();
+    if(cmd === 'ATTEST' || cmd === '300' || cmd === 'P300') return pageAttest();
+    if(cmd === 'TIME') return pageIndex(); /* alias: TIME shows the index clock */
+
+    /* QUOTE <SYM> or bare ticker */
+    const quoteMatch = cmd.match(/^(?:QUOTE\s+)?([A-Z]{2,5})$/);
+    if(quoteMatch && PAIRS[quoteMatch[1]]) return pageQuote(quoteMatch[1]);
+
+    /* Numeric page shortcuts: 201, 202, 203, P201, P202, P203 */
+    const pageMatch = cmd.match(/^P?(20[123])$/);
+    if(pageMatch){
+      const sym = Object.keys(PAGES).find(k => PAGES[k] === +pageMatch[1]);
+      if(sym) return pageQuote(sym);
+    }
+
+    /* ASK — pass the whole command string so pageAsk can find the symbol */
+    if(cmd.startsWith('ASK')) return pageAsk(cmd);
+
+    return pageNotFound(raw);
+  }catch(e){ return pageNotFound(raw); }
+}
+
+document.getElementById('cmdform').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = $cmd.value; $cmd.value = '';
+  runCommand(v);
+});
+/* deep links for demos: ?cmd=ATTEST, ?cmd=QUOTE%20BTC */
+const bootCmd = new URLSearchParams(location.search).get('cmd');
+if(bootCmd) runCommand(bootCmd); else pageIndex();
+$cmd.focus();
+</script>
+</body>
+</html>
